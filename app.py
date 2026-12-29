@@ -405,6 +405,21 @@ if not df.empty:
     st.title(t["title"])
     st.subheader(t["subtitle"])
     st.markdown(f"*{t['last_updated_prefix']}{last_updated}***")
+
+    # Warn if every chat ended up neutral (typical sign of Gemini API failure)
+    if len(raw_unfiltered_df) >= 20 and raw_unfiltered_df["Sentiment"].nunique() == 1 and raw_unfiltered_df["Sentiment"].iloc[0] in ("Neutral - Discussion", "Neutral"):
+        if lang_choice == "Bahasa Indonesia":
+            st.warning(
+                "⚠️ Semua komentar saat ini berlabel **Diskusi Netral**. Ini biasanya menandakan proses klasifikasi "
+                "Gemini API pada run ETL terakhir gagal atau memakai model lama. Jalankan ulang pipeline ETL "
+                "setelah memastikan `GEMINI_API_KEY` aktif."
+            )
+        else:
+            st.warning(
+                "⚠️ All comments are currently labeled **Neutral - Discussion**. This usually indicates that the "
+                "Gemini API classification failed or hit a deprecated model on the last ETL run. Re-run the ETL "
+                "pipeline after verifying your `GEMINI_API_KEY` is active."
+            )
     
     # -------------------------------------------------------------------------
     # SECTION 1: KEY PERFORMANCE INDICATORS (KPIs)

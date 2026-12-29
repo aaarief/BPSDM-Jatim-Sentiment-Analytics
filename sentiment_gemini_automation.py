@@ -6,6 +6,7 @@
 
 import os
 import re
+import sys
 import json
 import time
 import urllib.parse
@@ -107,74 +108,222 @@ def is_spam_attendance(text):
 # GEMINI BATCH SENTIMENT CLASSIFIER (REST API)
 # -----------------------------------------------------------------------------
 
-def get_available_flash_model(api_key):
+SENTIMENT_LABELS = [
+    "Positive",
+    "Negative",
+    "Neutral - Discussion",
+    "Attendance / Greeting",
+]
+
+EXCLUDED_MODEL_TOKENS = (
+    "tts", "image", "audio", "live", "video", "veo", "imagen",
+    "embedding", "aqa", "robotics", "computer-use", "customtools",
+    "deep-research", "thinking", "preview", "exp", "learnlm",
+    "nano-banana", "gemma",
+)
+
+DEPRECATED_MODEL_PREFIXES = (
+    "gemini-1.0-", "gemini-1.5-", "gemini-2.0-",
+)
+
+DEFAULT_FALLBACK_MODELS = [
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+]
+
+VERSIONED_FLASH_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash(-lite)?$")
+
+
+def _model_priority(model_id):
     """
-    Queries Google AI API to find the best available Flash model.
-    Falls back to 'gemini-1.5-flash' if it fails or if no models are returned.
+    Score candidate text Flash models so newer stable generations and official
+    rolling aliases rank ahead of deprecated ones.
     """
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    if model_id == "gemini-flash-latest":
+        return (2, 0, 0, 1)
+    if model_id == "gemini-flash-lite-latest":
+        return (2, 0, 0, 0)
+
+    match = VERSIONED_FLASH_RE.match(model_id)
+    if not match:
+        return None
+
+    version_parts = match.group(1).split(".")
+    major = int(version_parts[0])
+    minor = int(version_parts[1]) if len(version_parts) > 1 else 0
+    is_lite = bool(match.group(2))
+
+    if major >= 3:
+        tier = 3
+    elif (major, minor) == (2, 5):
+        # gemini-2.5-flash is deprecated/auto-rerouted; use only after 3.x / latest
+        tier = 1
+    else:
+        return None
+
+    return (tier, major, minor, 0 if is_lite else 1)
+
+
+def get_available_flash_models(api_key):
+    """
+    Queries Google AI API to return an ordered list of usable text Flash models.
+    Honors optional GEMINI_MODEL env override while keeping fallbacks.
+    """
+    candidates = []
+    override_model = os.environ.get("GEMINI_MODEL", "").strip()
+    if override_model:
+        candidates.append(override_model)
+
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
+    headers = {"X-goog-api-key": api_key}
+    discovered = []
+
     try:
-        response = requests.get(url, timeout=10)
+        response = requests.get(url, headers=headers, timeout=15)
         if response.status_code == 200:
-            models_data = response.json()
-            models_list = models_data.get("models", [])
-            flash_models = []
+            models_list = response.json().get("models", [])
             for m in models_list:
                 name = m.get("name", "")
                 methods = m.get("supportedGenerationMethods", [])
-                if "generateContent" in methods:
-                    model_id = name.split("/")[-1]
-                    if "flash" in model_id.lower():
-                        flash_models.append(model_id)
-            
-            if flash_models:
-                # Prioritize stable gemini-1.5-flash
-                for fm in flash_models:
-                    if fm == "gemini-1.5-flash":
-                        print(f"    [Gemini Info] Found stable Flash model: {fm}")
-                        return fm
-                
-                # Filter out preview models
-                stable_flash = [m for m in flash_models if "preview" not in m.lower()]
-                if stable_flash:
-                    stable_flash.sort(reverse=True)
-                    selected = stable_flash[0]
-                else:
-                    flash_models.sort(reverse=True)
-                    selected = flash_models[0]
-                    
-                print(f"    [Gemini Info] Selected model: {selected}")
-                return selected
+                if "generateContent" not in methods:
+                    continue
+                model_id = name.split("/")[-1].lower().strip()
+                if "flash" not in model_id:
+                    continue
+                if any(model_id.startswith(prefix) for prefix in DEPRECATED_MODEL_PREFIXES):
+                    continue
+                if any(token in model_id for token in EXCLUDED_MODEL_TOKENS):
+                    continue
+                score = _model_priority(model_id)
+                if score is not None:
+                    discovered.append((score, model_id))
+        else:
+            print(f"    [Gemini Warning] Model discovery returned HTTP {response.status_code}.")
     except Exception as e:
-        print(f"    [Gemini Warning] Could not retrieve available models: {e}")
-        
-    print("    [Gemini Info] Falling back to default: gemini-1.5-flash")
-    return "gemini-1.5-flash"
+        print(f"    [Gemini Warning] Could not retrieve available models: {str(e).replace(api_key, '***')}")
 
-def analyze_sentiment_gemini_batch(messages, api_key, model_name):
+    discovered.sort(key=lambda item: item[0], reverse=True)
+    for _, model_id in discovered:
+        if model_id not in candidates:
+            candidates.append(model_id)
+
+    if not discovered:
+        for fallback in DEFAULT_FALLBACK_MODELS:
+            if fallback not in candidates:
+                candidates.append(fallback)
+
+    print(f"    [Gemini Info] Candidate models: {candidates}")
+    return candidates
+
+
+def get_available_flash_model(api_key):
+    return get_available_flash_models(api_key)[0]
+
+
+def _extract_candidate_text(res_json):
+    candidates = res_json.get("candidates") or []
+    if not candidates:
+        raise ValueError(f"No candidates in Gemini response: {res_json.get('promptFeedback', 'empty')}")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    text_parts = [
+        p["text"] for p in parts
+        if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
+    ]
+    if not text_parts:
+        text_parts = [p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)]
+    if not text_parts:
+        raise ValueError("Gemini response contained no text parts.")
+    text = "\n".join(text_parts).strip()
+    fence_match = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+    return text
+
+
+def _parse_sentiment_results(raw_text, expected_count):
+    parsed = json.loads(raw_text)
+    if isinstance(parsed, dict):
+        for val in parsed.values():
+            if isinstance(val, list):
+                parsed = val
+                break
+    if not isinstance(parsed, list):
+        raise ValueError(f"Expected JSON array from Gemini, got {type(parsed).__name__}")
+
+    sentiment_map = {}
+    for item in parsed:
+        if not isinstance(item, dict) or "id" not in item or "sentiment" not in item:
+            continue
+        try:
+            item_id = int(item["id"])
+        except (TypeError, ValueError):
+            continue
+        sentiment_map[item_id] = item["sentiment"]
+
+    if not sentiment_map:
+        raise ValueError("Gemini returned an empty or malformed sentiment list.")
+
+    if len(sentiment_map) < expected_count:
+        print(f"    [Gemini Warning] Received {len(sentiment_map)}/{expected_count} classified items in batch.")
+
+    labels = []
+    for idx in range(expected_count):
+        raw_label = sentiment_map.get(idx, "Neutral - Discussion")
+        if not isinstance(raw_label, str):
+            raw_label = "Neutral - Discussion"
+
+        norm = raw_label.lower().strip()
+        if "positive" in norm:
+            label = "Positive"
+        elif "negative" in norm:
+            label = "Negative"
+        elif "attendance" in norm or "greeting" in norm:
+            label = "Attendance / Greeting"
+        else:
+            label = "Neutral - Discussion"
+        labels.append(label)
+    return labels
+
+
+def _get_retry_wait(response, default_wait):
+    retry_after = response.headers.get("Retry-After")
+    if retry_after:
+        try:
+            return min(max(float(retry_after), 1.0), 60.0)
+        except ValueError:
+            pass
+    return min(default_wait, 60.0)
+
+
+def analyze_sentiment_gemini_batch(messages, api_key, model_candidates):
     """
     Classifies a batch of chat messages using Gemini via Google's REST API.
-    Enforces structured JSON output matching input IDs to maintain alignment.
+    Tries each model in model_candidates with structured JSON output and
+    returns (labels, used_model) on success, or (None, None) if all fail.
     """
     if not messages:
-        return []
-        
-    # Map input messages to a list of dicts with unique IDs
+        return [], None
+
+    if isinstance(model_candidates, str):
+        model_candidates = [model_candidates]
+
     batch_data = [{"id": idx, "message": msg} for idx, msg in enumerate(messages)]
-    
+
     prompt = f"""
     You are an expert Indonesian sentiment analysis model.
     Classify the sentiment of the following list of YouTube live chat comments into one of these four categories: "Positive", "Negative", "Neutral - Discussion", or "Attendance / Greeting".
-    
+
     Guidelines:
     - "Positive": Praise or appreciation for the event, speaker, host, or webinar contents.
     - "Negative": Technical issues (e.g., sound/audio cuts, lag, bad stream quality, registration link error, certificate issues) or critical feedback/complaints.
     - "Neutral - Discussion": Valid questions, opinions, discussions, or neutral statements regarding the webinar topic or material.
     - "Attendance / Greeting": Names, institutions, attendance check-ins (e.g., "hadir", "hadir pak", "siap menyimak", "ikut memantau", "nyimak"), or formal/informal greetings (e.g., "selamat pagi", "assalamualaikum", "halo"), including common Indonesian typos/variations.
-    
+
     Input data:
     {json.dumps(batch_data, ensure_ascii=False)}
-    
+
     Response Format:
     Return your response strictly as a JSON array of objects matching the input IDs. Example:
     [
@@ -185,80 +334,115 @@ def analyze_sentiment_gemini_batch(messages, api_key, model_name):
     ]
     Do not add any markdown, code blocks (e.g. ```json), or preamble outside the JSON array.
     """
-    
-    headers = {"Content-Type": "application/json"}
-    # Use the discovered model name dynamically with v1beta endpoint for responseMimeType support
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-    
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt}
-                ]
-            }
-        ],
-        "generationConfig": {
-            "responseMimeType": "application/json"
-        }
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-goog-api-key": api_key,
     }
-    
-    max_retries = 5
+
+    response_schema = {
+        "type": "ARRAY",
+        "items": {
+            "type": "OBJECT",
+            "properties": {
+                "id": {"type": "INTEGER"},
+                "sentiment": {
+                    "type": "STRING",
+                    "enum": SENTIMENT_LABELS,
+                },
+            },
+            "required": ["id", "sentiment"],
+        },
+    }
+
+    max_retries = 4
     backoff_factor = 5.0
-    
-    for attempt in range(max_retries):
-        try:
-            response = requests.post(url, json=payload, headers=headers, timeout=30)
-            
-            if response.status_code == 429:
-                wait_time = backoff_factor * (2 ** attempt)
-                print(f"    [Gemini Rate Limit] 429 Too Many Requests. Retrying in {wait_time}s (Attempt {attempt+1}/{max_retries})...")
-                time.sleep(wait_time)
-                continue
-                
-            if response.status_code != 200:
-                print(f"    [Gemini Error] API failed (Code: {response.status_code}): {response.text}")
-                if response.status_code in [500, 503, 504]:
-                    wait_time = backoff_factor * (2 ** attempt)
+
+    for model_name in list(model_candidates):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        use_schema = True
+
+        for attempt in range(max_retries):
+            generation_config = {"responseMimeType": "application/json"}
+            if use_schema:
+                generation_config["responseSchema"] = response_schema
+
+            payload = {
+                "contents": [
+                    {
+                        "parts": [
+                            {"text": prompt}
+                        ]
+                    }
+                ],
+                "generationConfig": generation_config,
+            }
+
+            try:
+                response = requests.post(url, json=payload, headers=headers, timeout=60)
+                err_body = response.text.replace(api_key, "***") if response.status_code != 200 else ""
+
+                if response.status_code == 429:
+                    wait_time = _get_retry_wait(response, backoff_factor * (2 ** attempt))
+                    print(f"    [Gemini Rate Limit] {model_name} returned 429. Retrying in {wait_time:.0f}s (Attempt {attempt+1}/{max_retries})...")
                     time.sleep(wait_time)
                     continue
-                return ["Neutral - Discussion"] * len(messages)
-                
-            res_json = response.json()
-            candidate_text = res_json['candidates'][0]['content']['parts'][0]['text']
-            results = json.loads(candidate_text.strip())
-            
-            # Build index mapping for sentiment values
-            sentiment_map = {item['id']: item['sentiment'] for item in results}
-            
-            # Generate aligned output list
-            labels = []
-            for idx in range(len(messages)):
-                raw_label = sentiment_map.get(idx, "Neutral - Discussion")
-                if not isinstance(raw_label, str):
-                    raw_label = "Neutral - Discussion"
-                    
-                norm = raw_label.lower().strip()
-                if "positive" in norm:
-                    label = "Positive"
-                elif "negative" in norm:
-                    label = "Negative"
-                elif "attendance" in norm or "greeting" in norm:
-                    label = "Attendance / Greeting"
-                else:
-                    label = "Neutral - Discussion"
-                labels.append(label)
-            return labels
-            
-        except (requests.exceptions.RequestException, json.JSONDecodeError, KeyError, IndexError) as e:
-            print(f"    [Gemini Error] Exception during classification batch (Attempt {attempt+1}): {e}")
-            if attempt < max_retries - 1:
-                wait_time = backoff_factor * (2 ** attempt)
-                time.sleep(wait_time)
-            else:
-                return ["Neutral - Discussion"] * len(messages)
-                
-    return ["Neutral - Discussion"] * len(messages)
+
+                if response.status_code in (401, 403):
+                    print(f"    [Gemini Auth Error] {model_name} returned {response.status_code}: {err_body[:300]}")
+                    if response.status_code == 401 or "API_KEY_INVALID" in err_body:
+                        return None, None
+                    if model_name in model_candidates:
+                        model_candidates.remove(model_name)
+                    break
+
+                if response.status_code == 404:
+                    print(f"    [Gemini Warning] Model '{model_name}' unavailable (404). Trying next model...")
+                    if model_name in model_candidates:
+                        model_candidates.remove(model_name)
+                    break
+
+                if response.status_code == 400:
+                    if "API_KEY_INVALID" in err_body:
+                        print(f"    [Gemini Auth Error] Invalid API key: {err_body[:300]}")
+                        return None, None
+                    if use_schema and ("responseSchema" in err_body or "response_schema" in err_body):
+                        print(f"    [Gemini Info] Retrying '{model_name}' without responseSchema...")
+                        use_schema = False
+                        continue
+                    print(f"    [Gemini Warning] Model '{model_name}' rejected request (400): {err_body[:300]}. Trying next model...")
+                    if model_name in model_candidates:
+                        model_candidates.remove(model_name)
+                    break
+
+                if response.status_code != 200:
+                    print(f"    [Gemini Error] {model_name} failed (Code: {response.status_code}): {err_body[:300]}")
+                    if response.status_code in (500, 503, 504):
+                        wait_time = _get_retry_wait(response, backoff_factor * (2 ** attempt))
+                        time.sleep(wait_time)
+                        continue
+                    if model_name in model_candidates:
+                        model_candidates.remove(model_name)
+                    break
+
+                res_json = response.json()
+                candidate_text = _extract_candidate_text(res_json)
+                labels = _parse_sentiment_results(candidate_text, len(messages))
+                if model_name in model_candidates and model_candidates[0] != model_name:
+                    model_candidates.remove(model_name)
+                    model_candidates.insert(0, model_name)
+                return labels, model_name
+
+            except (requests.exceptions.RequestException, json.JSONDecodeError, KeyError, IndexError, ValueError) as e:
+                safe_err = str(e).replace(api_key, "***")
+                print(f"    [Gemini Error] {model_name} exception on attempt {attempt+1}/{max_retries}: {safe_err}")
+                if attempt < max_retries - 1:
+                    wait_time = min(backoff_factor * (2 ** attempt), 60.0)
+                    time.sleep(wait_time)
+
+        print(f"    [Gemini Warning] Exhausted retries for model '{model_name}'.")
+
+    return None, None
 
 # -----------------------------------------------------------------------------
 # CORE YOUTUBE INTERNAL API INTERACTION
@@ -407,9 +591,9 @@ def main():
             print("ERROR: Gemini API Key is required to run this script.")
             return
             
-    # Discover best available model dynamically
+    # Discover best available models dynamically
     print("\nDetecting available models on your API key...")
-    model_name = get_available_flash_model(api_key)
+    model_candidates = get_available_flash_models(api_key)
             
     # 2. Fetch Stream Video IDs and Titles
     print(f"\n1. Fetching latest {LIMIT_VIDEOS} 'ASN Belajar' stream uploads from channel ID: {CHANNEL_ID}...")
@@ -460,7 +644,9 @@ def main():
             video_cleansed_chats.append({
                 "Waktu": chat["Time Offset (Seconds)"],
                 "Username": chat["Author"],
-                "Pesan": msg
+                "Pesan": msg,
+                "Video ID": v_id,
+                "Video Title": video["title"]
             })
             
         print(f"Cleansing finished: {clean_count} valid messages retained ({len(raw_chats) - clean_count} spam logs removed).")
@@ -483,28 +669,46 @@ def main():
     print(f"Total unique records to analyze: {len(df)}")
     
     # 5. Perform Batch Sentiment Analysis using Gemini API
-    print(f"\n4. Analyzing sentiments in batches of 50 using {model_name}...")
+    print(f"\n4. Analyzing sentiments in batches of 50 using candidate models: {model_candidates}...")
     pesan_list = df['Pesan'].tolist()
     sentiments = []
     batch_size = 50
+    failed_batches = 0
+    total_batches = (len(pesan_list) + batch_size - 1) // batch_size
+    used_models = set()
     
     for i in range(0, len(pesan_list), batch_size):
+        batch_num = i // batch_size + 1
         batch = pesan_list[i:i+batch_size]
-        print(f"   Processing batch {i // batch_size + 1} ({len(batch)} items)...")
+        print(f"   Processing batch {batch_num}/{total_batches} ({len(batch)} items)...")
         
         # Fetch sentiment results for this batch
-        batch_results = analyze_sentiment_gemini_batch(batch, api_key, model_name)
-        sentiments.extend(batch_results)
+        batch_results, used_model = analyze_sentiment_gemini_batch(batch, api_key, model_candidates)
+        if batch_results is None:
+            failed_batches += 1
+            print(f"   [ERROR] Batch {batch_num}/{total_batches} failed across all candidate models.")
+            sentiments.extend(["Neutral - Discussion"] * len(batch))
+        else:
+            used_models.add(used_model)
+            print(f"   Batch {batch_num}/{total_batches} classified using '{used_model}'.")
+            sentiments.extend(batch_results)
         
         # Brief sleep to stay safe from the 15 Requests Per Minute limit
         time.sleep(4.0)
+
+    if failed_batches > 0:
+        print(
+            f"\nERROR: {failed_batches}/{total_batches} sentiment batches failed. "
+            f"Aborting without overwriting '{CSV_OUTPUT_PATH}'."
+        )
+        sys.exit(1)
         
     # Assign the results back to the DataFrame
     df['Sentiment'] = sentiments
     
     # 6. Export to CSV file
     df.to_csv(CSV_OUTPUT_PATH, index=False)
-    print(f"\nSuccess! Cleansed and analyzed results exported to '{CSV_OUTPUT_PATH}'")
+    print(f"\nSuccess! Cleansed and analyzed results exported to '{CSV_OUTPUT_PATH}' using {sorted(used_models)}")
     print(f"Total unique data entries generated: {len(df)}")
     
     # Print statistics summary
