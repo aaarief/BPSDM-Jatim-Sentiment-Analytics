@@ -3,5 +3,8 @@ __pycache__/
 .env
 # Ignore any Google Service Account credentials or general JSON credentials
 *.json
+# Ignore Vercel build output directory
+public/
+.vercel/
 # Ignore local CSV files if desired, but we want to commit the backup CSV file
 # bpsdm_gemini_sentiment_results.csv
