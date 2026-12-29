@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BPSDM Jatim Sentiment Analytics</title>
+  <meta name="description" content="Dashboard analisis sentimen live chat YouTube webinar ASN Belajar BPSDM Provinsi Jawa Timur." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%2312131c'/><rect x='18' y='52' width='16' height='30' rx='4' fill='%23e06c75'/><rect x='42' y='34' width='16' height='48' rx='4' fill='%23e5c07b'/><rect x='66' y='18' width='16' height='64' rx='4' fill='%2398c379'/></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile Header Bar -->
+    <header class="mobile-bar">
+      <button id="menuToggle" class="icon-btn" type="button" aria-label="Toggle Menu">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="3" y1="6" x2="21" y2="6" />
+          <line x1="3" y1="12" x2="21" y2="12" />
+          <line x1="3" y1="18" x2="21" y2="18" />
+        </svg>
+      </button>
+      <span class="mobile-title">BPSDM Jatim Analytics</span>
+      <span class="status-dot" title="CSV Synced"></span>
+    </header>
+
+    <div id="sidebarOverlay" class="sidebar-overlay"></div>
+
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-inner">
+        <div class="brand">
+          <div class="brand-badge">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="12" width="5" height="10" rx="1.5" fill="#e06c75"/>
+              <rect x="9.5" y="7" width="5" height="15" rx="1.5" fill="#e5c07b"/>
+              <rect x="17" y="2" width="5" height="20" rx="1.5" fill="#98c379"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">BPSDM Jatim</div>
+            <div class="brand-sub">Sentiment Analytics</div>
+          </div>
+          <button id="closeSidebar" class="icon-btn close-mobile" type="button" aria-label="Close Menu">✕</button>
+        </div>
+
+        <div class="sidebar-group">
+          <label class="field-label" for="langSelect">Pilih Bahasa / Select Language</label>
+          <select id="langSelect" class="select-input">
+            <option value="id">Bahasa Indonesia</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+
+        <div class="status-card">
+          <div class="status-card-header">
+            <span class="status-dot"></span>
+            <span id="txtStatusTitle">Status Sistem</span>
+          </div>
+          <div class="status-row">
+            <span id="txtLastSyncLabel" class="muted">Sinkronisasi ETL Terakhir</span>
+            <code id="lastSyncValue" class="sync-code">—</code>
+          </div>
+          <div id="txtSchedule" class="status-foot">Diperbarui setiap Kamis pukul 13:00 WIB</div>
+          <div id="dataSourcePill" class="source-pill">CSV Statis (Repo)</div>
+        </div>
+
+        <div class="sidebar-group">
+          <label id="txtSelectWebinar" class="field-label" for="webinarSelect">Pilih Video Webinar</label>
+          <select id="webinarSelect" class="select-input">
+            <option value="__ALL__">Semua Video</option>
+          </select>
+        </div>
+
+        <label class="toggle-row" for="filterSpamToggle">
+          <input id="filterSpamToggle" type="checkbox" checked />
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span id="txtFilterSpam" class="toggle-label">Saring Spam Absen / Salam</span>
+        </label>
+
+        <div class="sidebar-divider"></div>
+
+        <div class="sidebar-group">
+          <h3 id="txtMetadataHeader" class="sidebar-heading">Metadata Webinar Terproses</h3>
+          <div id="webinarMetaList" class="meta-list"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <section class="hero">
+        <div>
+          <h1 id="txtTitle" class="page-title">Dashboard Analisis Sentimen Live Chat YouTube</h1>
+          <p id="txtSubtitle" class="page-subtitle">BPSDM Provinsi Jawa Timur</p>
+        </div>
+        <div class="updated-pill">
+          <span id="txtUpdatedPrefix">Diperbarui:</span>
+          <strong id="lastUpdatedMain">—</strong>
+        </div>
+      </section>
+
+      <!-- Warning / Error banners -->
+      <div id="errorBanner" class="banner banner-error hidden" role="alert"></div>
+      <div id="neutralWarning" class="banner banner-warning hidden" role="status"></div>
+
+      <!-- Loading state -->
+      <div id="loadingState" class="loading-box">
+        <div class="spinner"></div>
+        <span id="txtLoading">Memuat data sentimen...</span>
+      </div>
+
+      <div id="dashboardContent" class="hidden">
+        <!-- Section 1: KPIs -->
+        <section class="section">
+          <h2 id="txtKpiHeader" class="section-title">Indikator Kinerja Utama (KPI)</h2>
+          <div class="kpi-grid">
+            <article class="glass-card kpi-card">
+              <div class="kpi-top">
+                <span id="txtKpi1Label" class="kpi-label">Total Diskusi Aktif</span>
+                <span id="helpKpi1" class="help-badge" title="">?</span>
+              </div>
+              <div id="kpiTotalActive" class="kpi-value">0</div>
+            </article>
+            <article class="glass-card kpi-card kpi-amber">
+              <div class="kpi-top">
+                <span id="txtKpiPresentLabel" class="kpi-label">Presensi / Salam</span>
+                <span id="helpKpiPresent" class="help-badge" title="">?</span>
+              </div>
+              <div id="kpiAttendance" class="kpi-value">0</div>
+            </article>
+            <article class="glass-card kpi-card kpi-green">
+              <div class="kpi-top">
+                <span id="txtKpi2Label" class="kpi-label">Kepuasan Aparatur</span>
+                <span id="helpKpi2" class="help-badge" title="">?</span>
+              </div>
+              <div id="kpiPositiveRate" class="kpi-value">0.0%</div>
+            </article>
+            <article class="glass-card kpi-card kpi-red">
+              <div class="kpi-top">
+                <span id="txtKpi3Label" class="kpi-label">Tingkat Keluhan</span>
+                <span id="helpKpi3" class="help-badge" title="">?</span>
+              </div>
+              <div id="kpiNegativeRate" class="kpi-value">0.0%</div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Section 2: Charts -->
+        <section class="section">
+          <h2 id="txtChartsHeader" class="section-title">Distribusi & Tren Sentimen</h2>
+          <div class="two-col">
+            <article class="glass-card chart-card">
+              <h3 id="txtDonutHeader" class="card-title">Komposisi Sentimen (Keseluruhan)</h3>
+              <div class="chart-wrap donut-wrap">
+                <canvas id="donutChart"></canvas>
+                <div id="donutEmpty" class="empty-inline hidden"></div>
+              </div>
+            </article>
+            <article class="glass-card chart-card">
+              <h3 id="txtBarHeader" class="card-title">Perbandingan Porsi Sentimen per Webinar</h3>
+              <div class="chart-wrap">
+                <canvas id="barChart"></canvas>
+                <div id="barEmpty" class="empty-inline hidden"></div>
+              </div>
+            </article>
+          </div>
+
+          <article class="glass-card chart-card mt-gap">
+            <div class="card-head-row">
+              <h3 id="txtTimelineHeader" class="card-title">Tren Sentimen Linimasa Webinar (Jendela 5 Menit)</h3>
+              <label class="inline-check" for="isolateNegativeToggle">
+                <input id="isolateNegativeToggle" type="checkbox" />
+                <span id="txtTimelineToggle">Tampilkan hanya Sentimen Negatif (Keluhan)</span>
+              </label>
+            </div>
+            <div class="chart-wrap timeline-wrap">
+              <canvas id="timelineChart"></canvas>
+              <div id="timelineEmpty" class="empty-inline hidden"></div>
+            </div>
+          </article>
+        </section>
+
+        <!-- Section 3: Complaint Analysis -->
+        <section class="section">
+          <h2 id="txtPpidHeader" class="section-title">Analisis Keluhan & Aksi Tindak Lanjut</h2>
+          <div class="two-col">
+            <article class="glass-card chart-card">
+              <h3 id="txtObstaclesHeader" class="card-title">Kata Kunci / Hambatan Utama pada Sentimen Negatif</h3>
+              <div class="chart-wrap">
+                <canvas id="keywordsChart"></canvas>
+                <div id="keywordsEmpty" class="empty-inline hidden"></div>
+              </div>
+            </article>
+            <article class="glass-card chart-card">
+              <h3 id="txtUrgentTableHeader" class="card-title">Tabel Keluhan dan Masukan</h3>
+              <div id="complaintsEmpty" class="success-inline hidden"></div>
+              <div id="complaintsTableWrap" class="table-wrap table-compact">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th id="thNegTime">Waktu</th>
+                      <th id="thNegUser">Nama Pengguna</th>
+                      <th id="thNegMsg">Pesan</th>
+                      <th id="thNegTitle">Judul Video</th>
+                    </tr>
+                  </thead>
+                  <tbody id="complaintsBody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Section 4: Search Records -->
+        <section class="section">
+          <div class="search-head-row">
+            <h2 id="txtSearchHeader" class="section-title">Cari Riwayat Percakapan</h2>
+            <div class="search-actions">
+              <span id="searchCountBadge" class="count-badge">0</span>
+              <button id="exportCsvBtn" class="btn-secondary" type="button">⬇ CSV</button>
+            </div>
+          </div>
+          <article class="glass-card search-card">
+            <label id="txtSearchLabel" class="field-label" for="searchInput">
+              Masukkan kata kunci untuk mencari database chat (contoh: 'suara', 'materi', 'pemateri'):
+            </label>
+            <input id="searchInput" type="search" class="text-input" placeholder="Cari pesan atau username..." autocomplete="off" />
+            <div class="table-wrap table-tall">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th id="thAllTime">Waktu</th>
+                    <th id="thAllUser">Nama Pengguna</th>
+                    <th id="thAllMsg">Pesan</th>
+                    <th id="thAllSent">Sentimen</th>
+                    <th id="thAllTitle">Judul Video</th>
+                  </tr>
+                </thead>
+                <tbody id="searchBody"></tbody>
+              </table>
+            </div>
+            <div id="searchEmpty" class="empty-inline hidden"></div>
+          </article>
+        </section>
+      </div>
+
+      <footer class="footer">
+        <span>BPSDM Provinsi Jawa Timur • YouTube Live Chat Sentiment Analytics</span>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

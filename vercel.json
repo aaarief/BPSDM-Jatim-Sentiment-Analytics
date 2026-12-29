@@ -1,0 +1,20 @@
+{
+  "buildCommand": "mkdir -p public && cp index.html styles.css app.js bpsdm_gemini_sentiment_results.csv public/ && TS=$(git log -1 --format=%cI -- bpsdm_gemini_sentiment_results.csv 2>/dev/null); [ -n \"$TS\" ] || TS=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{\"updatedAt\":\"%s\"}\\n' \"$TS\" > public/meta.json",
+  "outputDirectory": "public",
+  "headers": [
+    {
+      "source": "/bpsdm_gemini_sentiment_results.csv",
+      "headers": [
+        { "key": "Content-Type", "value": "text/csv; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/meta.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    }
+  ]
+}
